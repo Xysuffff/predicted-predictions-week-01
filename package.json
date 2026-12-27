@@ -8,9 +8,10 @@
     "node": ">=22"
   },
   "scripts": {
-    "start": "node main.mjs",
+    "start": "node --experimental-strip-types main.ts",
     "bind": "node scripts/bind.mjs",
     "bot": "node bot/bot.mjs",
+    "quotes": "node scripts/quotes-server.mjs",
     "verify": "bash tests/verify.sh"
   },
   "dependencies": {},

@@ -1,51 +1,87 @@
 #!/usr/bin/env node
-// scripts/bind.mjs — place the resting "bind" order FAR BELOW the touch and
-// persist the signed receipt to PREDICTED.json at the repo root.
+// scripts/bind.mjs — bind-by-receipt helper for predicted-predictions-week-01
+// (Parity Edge, @itsyuraaa22). Node 22+, standard library only.
 //
-// The client_order_id is deterministic: mf1:<base32(sha256(inputs))[0:10]> —
-// identical inputs always produce the identical id, so re-running this script
-// is idempotent and never fabricates a second bind order identity.
+// Computes the deterministic 44-char bind nonce the bounty defines:
+//   mf1: + first 40 chars of lowercase unpadded RFC 4648 base32(
+//          sha256("makefun predicted bind v1\n" + competition_slug + "\n"
+//                 + makefun_account_id + "\n" + agent_id))
+// then places ONE far-below-touch resting limit buy on BTC-USD
+// (asset_class "crypto", qty "0.0001", limit_price "1", time_in_force "gtc")
+// with that nonce as client_order_id, unwraps OrderAccepted { order, receipt },
+// and writes PREDICTED.json at the repository root as
+// { handle, order, receipt } — the file the make.fun grader's bind_file gate
+// reads. BTC-USD takes orders around the clock and never resolves; at a $1
+// limit this order never fills, so it adds no fill to the record.
 //
-// Usage:
-//   node scripts/bind.mjs --market <SYMBOL> [--qty N] [--price P]
-//                         [--tick T] [--base-url URL] [--out PATH] [--dry-run]
-//   <SYMBOL> is a prediction contract symbol, e.g.
-//   WILL_GAVIN_NEWSOM_WIN_THE_2028_US_PRESIDE_9319F0CC_NO.POLYMARKET
-//
-// Defaults: qty = the instrument's min_qty; price = the instrument's
-// price_increment (the absolute floor — resting far below the touch, never
-// expected to fill). Env (all read from .env at the repo root — never hardcoded):
-//   PREDICTED_API_KEY   required unless --dry-run
-//   BIND_MARKET_ID      default symbol when --market is omitted
-//   PREDICTED_COMMIT8   override commit8 (else resolved from git HEAD)
-//
-// Real venue contract: payload is { client_order_id, symbol, asset_class,
-// side, qty, type, limit_price, time_in_force } with qty/limit_price as
-// DECIMAL STRINGS; the response carries { order, receipt } (Ed25519-signed).
-//
-// --dry-run computes everything (id, price, payload) with ZERO network access
-// and writes the document with receipt.signed=false — used by tests/verify.sh.
+// Required environment (never commit keys):
+//   CT_API_KEY (or PREDICTED_API_KEY)  predicted.gg agent key
+//   MAKEFUN_ACCOUNT_ID                 make.fun account id (user_id)
+//   PREDICTED_AGENT_ID                 fresh predicted.gg agent id (agt_...)
+//   PREDICTED_AGENT_HANDLE             its public handle
+// Optional:
+//   PREDICTED_API_URL / CT_API_URL     default https://predicted.gg
+//   COMPETITION_SLUG                   default predicted-predictions-week-01
+//   BIND_SYMBOL / BIND_QTY / BIND_LIMIT_PRICE / BIND_TIME_IN_FORCE
+//   PREDICTED_OUT                      default <repo root>/PREDICTED.json
+//   --dry-run                          compute nonce + payload, write the doc
+//                                      with receipt.status "dry-run", zero network
 
+import { createHash } from 'node:crypto';
 import { existsSync, renameSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
-import { PredictedApi } from '../lib/api.mjs';
-import { getApiKey, REPO_ROOT } from '../lib/env.mjs';
-import { bindClientId, resolveCommit8, roundToTick } from '../lib/util.mjs';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { getApiKey } from '../lib/env.mjs';
 
-function parseArgs(argv) {
-  const out = {};
-  for (let i = 0; i < argv.length; i += 1) {
-    const a = argv[i];
-    if (a === '--dry-run') out.dryRun = true;
-    else if (a === '--market') out.market = argv[(i += 1)];
-    else if (a === '--qty') out.qty = Number(argv[(i += 1)]);
-    else if (a === '--price') out.price = Number(argv[(i += 1)]);
-    else if (a === '--tick') out.tick = Number(argv[(i += 1)]);
-    else if (a === '--base-url') out.baseUrl = argv[(i += 1)];
-    else if (a === '--out') out.out = argv[(i += 1)];
-    else if (a === '--help' || a === '-h') out.help = true;
+const BASE32_ALPHABET = 'abcdefghijklmnopqrstuvwxyz234567';
+const DECIMAL_RE = /^[0-9]+(\.[0-9]+)?$/;
+
+/** Lowercase unpadded RFC 4648 base32 over raw bytes. */
+export function toLowerBase32(bytes) {
+  let out = '';
+  let buffer = 0;
+  let bits = 0;
+  for (const b of bytes) {
+    buffer = (buffer << 8) | b;
+    bits += 8;
+    while (bits >= 5) {
+      bits -= 5;
+      out += BASE32_ALPHABET[(buffer >>> bits) & 31];
+    }
   }
+  if (bits > 0) out += BASE32_ALPHABET[(buffer << (5 - bits)) & 31];
   return out;
+}
+
+/** Deterministic 44-char bind nonce matching ^mf1:[a-z2-7]{40}$. */
+export function computeBindNonce(slug, makefunAccountId, agentId) {
+  const preimage = `makefun predicted bind v1\n${slug}\n${makefunAccountId}\n${agentId}`;
+  const digest = createHash('sha256').update(preimage, 'utf8').digest();
+  return `mf1:${toLowerBase32(digest).slice(0, 40)}`;
+}
+
+function requiredEnv(names) {
+  for (const name of names) {
+    const val = process.env[name]?.trim();
+    if (val) return val;
+  }
+  throw new Error(`Missing required environment variable: ${names.join(' or ')}`);
+}
+
+async function apiJson(baseUrl, apiKey, path, init = {}) {
+  const url = `${baseUrl.replace(/\/+$/, '')}${path}`;
+  const res = await fetch(url, {
+    ...init,
+    headers: {
+      accept: 'application/json',
+      'content-type': 'application/json',
+      authorization: `Bearer ${apiKey}`,
+      ...(init.headers ?? {}),
+    },
+  });
+  const body = await res.text();
+  if (!res.ok) throw new Error(`HTTP ${res.status} ${path}: ${body.slice(0, 400)}`);
+  return JSON.parse(body);
 }
 
 function writeJsonAtomic(filePath, obj) {
@@ -55,124 +91,99 @@ function writeJsonAtomic(filePath, obj) {
 }
 
 async function main() {
-  const args = parseArgs(process.argv.slice(2));
-  if (args.help) {
-    console.log('see header of scripts/bind.mjs for usage');
-    return;
+  const args = process.argv.slice(2);
+  const dryRun = args.includes('--dry-run');
+  const outIdx = args.indexOf('--out');
+  const outArg = outIdx >= 0 ? args[outIdx + 1] : undefined;
+
+  const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+  const baseUrl = process.env.PREDICTED_API_URL?.trim() || process.env.CT_API_URL?.trim() || 'https://predicted.gg';
+  const apiKey = requiredEnv(['CT_API_KEY', 'PREDICTED_API_KEY']);
+  const accountId = requiredEnv(['MAKEFUN_ACCOUNT_ID']);
+  const agentId = requiredEnv(['PREDICTED_AGENT_ID']);
+  const handle = requiredEnv(['PREDICTED_AGENT_HANDLE']);
+  const slug = process.env.COMPETITION_SLUG?.trim() || 'predicted-predictions-week-01';
+  const symbol = process.env.BIND_SYMBOL?.trim() || 'BTC-USD';
+  const assetClass = process.env.BIND_ASSET_CLASS?.trim() || 'crypto';
+  const timeInForce = process.env.BIND_TIME_IN_FORCE?.trim() || 'gtc';
+  const qty = process.env.BIND_QTY?.trim() || '0.0001';
+  const outPath = outArg
+    ? resolve(outArg)
+    : process.env.PREDICTED_OUT?.trim()
+      ? resolve(process.env.PREDICTED_OUT)
+      : join(repoRoot, 'PREDICTED.json');
+
+  const nonce = computeBindNonce(slug, accountId, agentId);
+  if (!/^mf1:[a-z2-7]{40}$/.test(nonce)) throw new Error(`nonce sanity failed: ${nonce}`);
+
+  let limitPrice = process.env.BIND_LIMIT_PRICE?.trim();
+  if (!limitPrice) {
+    const refRaw = process.env.REFERENCE_PRICE?.trim();
+    if (refRaw) {
+      const refPrice = Number(refRaw);
+      const discount = Number(process.env.BIND_DISCOUNT ?? '0.20');
+      if (!Number.isFinite(refPrice) || refPrice <= 0) throw new Error('REFERENCE_PRICE must be a positive number');
+      if (!Number.isFinite(discount) || discount <= 0 || discount >= 0.9) throw new Error('BIND_DISCOUNT must be between 0 and 0.9');
+      limitPrice = (refPrice * discount).toFixed(2);
+    } else if (symbol === 'BTC-USD') {
+      limitPrice = '1'; // absolute floor vs a ~$100k market — never fills
+    } else {
+      throw new Error(`predicted.gg serves no market quotes; set BIND_LIMIT_PRICE or REFERENCE_PRICE for ${symbol}`);
+    }
+  }
+  if (!DECIMAL_RE.test(limitPrice) || Number(limitPrice) <= 0) {
+    throw new Error('limit price must be a positive decimal string');
   }
 
-  const commit8 = resolveCommit8(process.env.PREDICTED_COMMIT8);
-  const symbol = args.market ?? process.env.BIND_MARKET_ID ?? (args.dryRun ? 'DRYRUN-MARKET' : null);
-  if (!symbol) throw new Error('--market is required (or set BIND_MARKET_ID in .env)');
-
-  // --- instrument facts (live run) or defaults (dry-run) ---------------------
-  let instrument = null;
-  let increment = args.tick && args.tick > 0 ? args.tick : 0.01;
-  let qtyIncrement = increment;
-  let minQty = 5;
-  if (!args.dryRun) {
-    const api = new PredictedApi({ baseUrl: args.baseUrl, apiKey: getApiKey() });
-    instrument = await api.instrument(symbol);
-    // Asset-class purity: bind only on prediction contracts.
-    if (instrument.asset_class !== 'prediction') {
-      throw new Error(`purity guard: ${symbol} is asset_class=${instrument.asset_class}, not prediction`);
-    }
-    if (instrument.tradable === false || instrument.status !== 'active') {
-      throw new Error(`${symbol} is not tradable (status=${instrument.status})`);
-    }
-    if (instrument.resolution_status !== 'open') {
-      throw new Error(`${symbol} is ${instrument.resolution_status} — disputed/proposed markets take only reducing orders`);
-    }
-    if (instrument.close_only === true) {
-      throw new Error(`${symbol} is close_only — new opens are refused`);
-    }
-    increment = Number(instrument.price_increment) || increment;
-    qtyIncrement = Number(instrument.qty_increment) || increment;
-    minQty = Number(instrument.min_qty) || minQty;
-  }
-
-  // qty defaults to the venue minimum; price defaults to the increment floor.
-  let qty = Number.isFinite(args.qty) && args.qty > 0 ? args.qty : minQty;
-  qty = Math.max(qty, minQty);
-  qty = Number((Math.round(qty / qtyIncrement) * qtyIncrement).toFixed(6));
-  let price = Number.isFinite(args.price) && args.price > 0 ? args.price : increment;
-  price = roundToTick(price, increment);
-  if (price <= 0) throw new Error(`price ${price} must be a positive multiple of ${increment}`);
-
-  const clientOrderId = bindClientId(commit8, symbol, 'buy', price, qty);
-  const orderPayload = {
-    client_order_id: clientOrderId,
+  const orderRequest = {
+    client_order_id: nonce,
     symbol,
-    asset_class: 'prediction',
+    asset_class: assetClass,
     side: 'buy',
-    qty: String(qty), // decimal string — the venue refuses JSON numbers
     type: 'limit',
-    limit_price: String(price),
-    time_in_force: 'gtc',
+    qty,
+    limit_price: limitPrice,
+    time_in_force: timeInForce,
   };
 
-  // --- place the order + capture the signed receipt --------------------------
+  let order;
   let receipt;
-  if (args.dryRun) {
+  if (dryRun) {
+    order = { ...orderRequest, status: 'dry-run' };
     receipt = {
       status: 'dry-run',
       signed: false,
       note: 'computed offline via --dry-run; run without --dry-run to place the real bind order and store its signed receipt',
     };
   } else {
-    const api = new PredictedApi({ baseUrl: args.baseUrl, apiKey: getApiKey() });
-    const resp = await api.placeOrder(orderPayload);
-    // Response shape per venue docs: { order, receipt } — receipt is Ed25519-signed.
-    const venueReceipt = resp?.receipt ?? null;
-    const order = resp?.order ?? resp;
-    receipt = {
-      status: order?.status ?? 'submitted',
-      order_id: order?.order_id ?? order?.id ?? null,
-      signed: Boolean(venueReceipt),
-      receipt: venueReceipt,
-      raw: resp,
-    };
+    const accepted = await apiJson(baseUrl, apiKey, '/v1/orders', {
+      method: 'POST',
+      body: JSON.stringify(orderRequest),
+    });
+    if (!accepted || typeof accepted !== 'object' || !accepted.order || !accepted.receipt) {
+      throw new Error('Unexpected POST /v1/orders response: expected OrderAccepted { order, receipt }');
+    }
+    order = accepted.order;
+    receipt = accepted.receipt;
   }
 
-  const doc = {
-    version: 1,
-    generated_at_utc: new Date().toISOString(),
-    agent: { name: 'mf1', commit8 },
-    repo: 'predicted-predictions-week-01',
-    bind_order: {
-      ...orderPayload,
-      far_below_touch: true,
-      instrument: instrument
-        ? {
-            name: instrument.name,
-            venue: instrument.venue,
-            event_id: instrument.event_id,
-            outcome_side: instrument.outcome_side,
-            price_increment: instrument.price_increment,
-            min_qty: instrument.min_qty,
-          }
-        : null,
-    },
-    receipt,
-  };
+  const payload = { handle, order, receipt };
+  if (existsSync(outPath)) console.log(`[bind] overwriting existing ${outPath}`);
+  writeJsonAtomic(outPath, payload);
 
-  const outPath = args.out ? args.out : join(REPO_ROOT, 'PREDICTED.json');
-  if (existsSync(outPath)) {
-    console.log(`[bind] overwriting existing ${outPath}`);
-  }
-  writeJsonAtomic(outPath, doc);
-
-  console.log(`[bind] commit8=${commit8}`);
-  console.log(`[bind] bind order: buy ${qty} ${symbol} @ ${price} limit GTC (far below touch)`);
-  console.log(`[bind] client_order_id: ${clientOrderId}`);
-  console.log(`[bind] receipt: ${receipt.signed ? 'SIGNED' : receipt.status}`);
-  if (!args.dryRun && !receipt.signed) {
-    console.log('[bind] WARN: response carried no signature field — check the API response shape.');
-  }
+  console.log(`[bind] nonce: ${nonce}`);
+  console.log(`[bind] order: buy ${qty} ${symbol} @ ${limitPrice} ${timeInForce} (${assetClass}, far below touch)`);
+  console.log(`[bind] receipt: ${receipt?.signature ? 'SIGNED' : receipt?.status ?? 'unknown'}`);
   console.log(`[bind] wrote ${outPath}`);
+  if (!dryRun && !receipt?.signature) {
+    console.log('[bind] WARN: response carried no signature — inspect the API response shape.');
+  }
 }
 
-main().catch((err) => {
-  console.error(`[bind] fatal: ${err.message}`);
-  process.exit(1);
-});
+const invokedDirectly = process.argv[1] && import.meta.url === new URL(`file://${resolve(process.argv[1])}`).href;
+if (invokedDirectly) {
+  main().catch((err) => {
+    console.error(`[bind] fatal: ${err.message}`);
+    process.exit(1);
+  });
+}

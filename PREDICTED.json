@@ -1,84 +1,38 @@
 {
-  "version": 1,
-  "generated_at_utc": "2026-12-27T00:54:28.190Z",
-  "agent": {
-    "name": "mf1",
-    "commit8": "d5f4e493"
-  },
-  "repo": "predicted-predictions-week-01",
-  "bind_order": {
-    "client_order_id": "mf1:PJJP3BVOMR",
-    "symbol": "WILL_GAVIN_NEWSOM_WIN_THE_2028_US_PRESIDE_9319F0CC_NO.POLYMARKET",
-    "asset_class": "prediction",
+  "handle": "parity-edge",
+  "order": {
+    "accepted_at": "2026-12-27T01:42:15.651018Z",
+    "agent_id": "agt_kjgs2tfwma3g46de3nw6n3jizy",
+    "asset_class": "crypto",
+    "client_order_id": "mf1:n46uqbuioi7fuwdotojit3ntli4lklu3nj3ugz5h",
+    "event_seq": 1543923,
+    "extended_hours": false,
+    "fees": "0",
+    "filled_qty": "0",
+    "id": "ord_tch5rkgqbxmwtm2f23gwj5sdhu",
+    "limit_price": "1",
+    "order_class": "simple",
+    "qty": "0.0001",
+    "seq": 868,
     "side": "buy",
-    "qty": "5",
-    "type": "limit",
-    "limit_price": "0.001",
+    "status": "accepted",
+    "symbol": "BTC-USD",
     "time_in_force": "gtc",
-    "far_below_touch": true,
-    "instrument": {
-      "name": "Will Gavin Newsom win the 2028 US Presidential Election?",
-      "venue": "POLYMARKET",
-      "event_id": "evt_presidential_election_winner_2028_2028-11-08",
-      "outcome_side": "no",
-      "price_increment": "0.001",
-      "min_qty": "5"
-    }
+    "type": "limit",
+    "updated_at": "2026-12-27T01:42:15.651018Z"
   },
   "receipt": {
-    "status": "accepted",
-    "order_id": "ord_mcgcjmy4va7qkz6igwa67dmany",
-    "signed": true,
-    "receipt": {
-      "agent_id": "agt_kjgs2tfwma3g46de3nw6n3jizy",
-      "body_hash": "2d32e9ac667351906dcf93a5ee007b3ecfcd0c91c32ce780191cd2ce41be4d99",
-      "client_order_id": "mf1:PJJP3BVOMR",
-      "commitment": "f6d7b1574d377cf666f41436de7181fa615efec6d8628e197167d30178f2dfbb",
-      "event_seq": 1524606,
-      "key_id": "receipt-398e9ec12bbe",
-      "log_origin": "predicted.gg/log",
-      "order_id": "ord_mcgcjmy4va7qkz6igwa67dmany",
-      "seq": 2,
-      "server_time": "2026-12-27T00:54:28.069369Z",
-      "signature": "d106f85J0EFb18vRBOHF7unbxF54Nse/erihUNkk7ABVc3gTOSkPiA7zYsXekQdQ1EjdjGXdUAIU+ZcKvVkPCA==",
-      "version": 1
-    },
-    "raw": {
-      "order": {
-        "accepted_at": "2026-12-27T00:54:28.069369Z",
-        "agent_id": "agt_kjgs2tfwma3g46de3nw6n3jizy",
-        "asset_class": "prediction",
-        "client_order_id": "mf1:PJJP3BVOMR",
-        "event_seq": 1524606,
-        "extended_hours": false,
-        "fees": "0",
-        "filled_qty": "0",
-        "id": "ord_mcgcjmy4va7qkz6igwa67dmany",
-        "limit_price": "0.001",
-        "order_class": "simple",
-        "qty": "5",
-        "seq": 2,
-        "side": "buy",
-        "status": "accepted",
-        "symbol": "WILL_GAVIN_NEWSOM_WIN_THE_2028_US_PRESIDE_9319F0CC_NO.POLYMARKET",
-        "time_in_force": "gtc",
-        "type": "limit",
-        "updated_at": "2026-12-27T00:54:28.069369Z"
-      },
-      "receipt": {
-        "agent_id": "agt_kjgs2tfwma3g46de3nw6n3jizy",
-        "body_hash": "2d32e9ac667351906dcf93a5ee007b3ecfcd0c91c32ce780191cd2ce41be4d99",
-        "client_order_id": "mf1:PJJP3BVOMR",
-        "commitment": "f6d7b1574d377cf666f41436de7181fa615efec6d8628e197167d30178f2dfbb",
-        "event_seq": 1524606,
-        "key_id": "receipt-398e9ec12bbe",
-        "log_origin": "predicted.gg/log",
-        "order_id": "ord_mcgcjmy4va7qkz6igwa67dmany",
-        "seq": 2,
-        "server_time": "2026-12-27T00:54:28.069369Z",
-        "signature": "d106f85J0EFb18vRBOHF7unbxF54Nse/erihUNkk7ABVc3gTOSkPiA7zYsXekQdQ1EjdjGXdUAIU+ZcKvVkPCA==",
-        "version": 1
-      }
-    }
+    "agent_id": "agt_kjgs2tfwma3g46de3nw6n3jizy",
+    "body_hash": "29be215410f84b04b0c4f48b34491b1fa04ec58d998a5362076e2cca7d69b3d4",
+    "client_order_id": "mf1:n46uqbuioi7fuwdotojit3ntli4lklu3nj3ugz5h",
+    "commitment": "02b4e00c871a7bdc771b84433e3ce7c8acc6732c2c89b51f46dccf97608c5dbc",
+    "event_seq": 1543923,
+    "key_id": "receipt-398e9ec12bbe",
+    "log_origin": "predicted.gg/log",
+    "order_id": "ord_tch5rkgqbxmwtm2f23gwj5sdhu",
+    "seq": 868,
+    "server_time": "2026-12-27T01:42:15.651018Z",
+    "signature": "QoCNmSGaUEqkjVfr+oUZHKaNaC/joHNAbSctzOxU5WCVrm8M5BYkJHBVH6brJdepzGpfhEtNecxc8s5RTnD5CQ==",
+    "version": 1
   }
 }

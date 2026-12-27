@@ -34,22 +34,24 @@ if [ ! -f PREDICTED.json ]; then
   SAMPLE_CREATED=1
   printf '{"version":1,"sample":true,"note":"temporary fixture created by tests/verify.sh"}' > PREDICTED.json
 fi
-if OUTPUT_DIR="$TMP/out" node main.mjs >/dev/null 2>&1 &&
-   [ -f "$TMP/out/PREDICTED.json" ] &&
-   cmp -s PREDICTED.json "$TMP/out/PREDICTED.json"; then
-  ok "main.mjs copied PREDICTED.json to OUTPUT_DIR verbatim (exit 0)"
+if MAKEFUN_BOT_DIR="$PWD" MAKEFUN_OUTPUT_DIR="$TMP/out1" node --experimental-strip-types main.ts >/dev/null 2>&1 &&
+   MAKEFUN_BOT_DIR="$PWD" MAKEFUN_OUTPUT_DIR="$TMP/out2" node --experimental-strip-types main.ts >/dev/null 2>&1 &&
+   [ -f "$TMP/out1/PREDICTED.json" ] && [ -f "$TMP/out2/PREDICTED.json" ] &&
+   cmp -s PREDICTED.json "$TMP/out1/PREDICTED.json" &&
+   cmp -s "$TMP/out1/PREDICTED.json" "$TMP/out2/PREDICTED.json"; then
+  ok "main.ts copied PREDICTED.json verbatim, byte-identical across two runs (sandbox simulation)"
 else
-  bad "main.mjs failed to copy PREDICTED.json"
+  bad "main.ts failed the sandbox simulation"
 fi
-if grep -qE 'fetch\(|XMLHttpRequest|https?\.request|net\.|dgram|child_process' main.mjs; then
-  bad "main.mjs references network/process modules — must stay offline"
+if grep -qE 'fetch\(|XMLHttpRequest|https?\.request|net\.|dgram|child_process' main.ts; then
+  bad "main.ts references network/process modules — must stay offline"
 else
-  ok "main.mjs performs no network I/O by construction"
+  ok "main.ts performs no network I/O by construction"
 fi
-if grep -qE 'API_KEY|SECRET|TOKEN' main.mjs; then
-  bad "main.mjs touches secrets — env_secrets must stay false"
+if grep -qE 'API_KEY|SECRET|TOKEN' main.ts; then
+  bad "main.ts touches secrets — env_secrets must stay false"
 else
-  ok "main.mjs reads no secrets (env_secrets: false)"
+  ok "main.ts reads no secrets (env_secrets: false)"
 fi
 
 echo "== T2: secrets hygiene =="
@@ -82,9 +84,19 @@ for pat in '.env' '*.log' 'node_modules/' '/output/'; do
 done
 
 echo "== T2b: bind.mjs dry-run (zero network) =="
-if node scripts/bind.mjs --dry-run --out "$TMP/bind.json" >/dev/null 2>&1 &&
-   grep -qE '"client_order_id": "mf1:[A-Z2-7]{10}"' "$TMP/bind.json"; then
-  ok "bind.mjs --dry-run produced a deterministic mf1:<base32> bind order"
+MF_ACCOUNT="$(python3 -c "
+import json
+try:
+    print(json.load(open('$HOME/.makefun/credentials'))['keys']['https://make.fun'].get('user_id') or 'local-test')
+except Exception:
+    print('local-test')
+")"
+if MAKEFUN_ACCOUNT_ID="$MF_ACCOUNT" PREDICTED_AGENT_ID=agt_kjgs2tfwma3g46de3nw6n3jizy PREDICTED_AGENT_HANDLE=parity-edge \
+   node scripts/bind.mjs --dry-run --out "$TMP/bind.json" >/dev/null 2>&1 &&
+   grep -qE '"client_order_id": "mf1:[a-z2-7]{40}"' "$TMP/bind.json" &&
+   grep -q '"handle": "parity-edge"' "$TMP/bind.json" &&
+   ! grep -q '"signature"' "$TMP/bind.json"; then
+  ok "bind.mjs --dry-run produced the deterministic mf1:<40-char base32> bind nonce"
 else
   bad "bind.mjs --dry-run failed"
 fi
@@ -92,6 +104,7 @@ fi
 echo "== T3+T4: tagging formats + engine logic =="
 cat > tests/.verify-engines.mjs <<'EOF'
 import { liveClientId, bindClientId, LIVE_TAG_RE, BIND_TAG_RE, utcDayKey, roundToTick } from '../lib/util.mjs';
+import { computeBindNonce } from '../scripts/bind.mjs';
 import {
   detectSumToOneArb, computeQuotes, circuitBreaker,
   isPredictionMarket, isMarketMakingCandidate,
@@ -113,6 +126,10 @@ const b2 = bindClientId('abcdef12', 'MKT-1', 'buy', 0.01, 1);
 ok(b1 === b2, 'bind id deterministic for identical inputs');
 ok(BIND_TAG_RE.test(b1), `bind id matches /^mf1:[A-Z2-7]{10}$/ (${b1})`);
 ok(bindClientId('abcdef12', 'MKT-1', 'buy', 0.02, 1) !== b1, 'bind id changes when inputs change');
+const nonce = computeBindNonce('predicted-predictions-week-01', 'acct', 'agt_x');
+ok(nonce === computeBindNonce('predicted-predictions-week-01', 'acct', 'agt_x'), 'canonical bind nonce deterministic');
+ok(/^mf1:[a-z2-7]{40}$/.test(nonce), `canonical nonce matches ^mf1:[a-z2-7]{40}$ (${nonce.slice(0, 12)}...)`);
+ok(computeBindNonce('other-slug', 'acct', 'agt_x') !== nonce, 'canonical nonce changes with slug');
 
 // T4 — Engine 1: sum-to-1 arbitrage
 const arb = detectSumToOneArb(
@@ -165,7 +182,7 @@ fi
 echo "== T5: syntax check =="
 SYN_OK=0
 SYN_TOTAL=0
-for f in main.mjs lib/*.mjs scripts/*.mjs bot/*.mjs; do
+for f in lib/*.mjs scripts/*.mjs bot/*.mjs; do
   SYN_TOTAL=$((SYN_TOTAL + 1))
   if node --check "$f" >/dev/null 2>&1; then
     SYN_OK=$((SYN_OK + 1))
