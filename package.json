@@ -1,0 +1,18 @@
+{
+  "name": "predicted-predictions-week-01",
+  "version": "1.0.0",
+  "private": true,
+  "description": "make.fun bounty: predicted.gg trading bot (sum-to-1 arb + micro market making + daily UTC circuit breaker)",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "start": "node main.mjs",
+    "bind": "node scripts/bind.mjs",
+    "bot": "node bot/bot.mjs",
+    "verify": "bash tests/verify.sh"
+  },
+  "dependencies": {},
+  "devDependencies": {}
+}

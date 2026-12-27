@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "generated_at_utc": "2026-12-27T00:44:04.659Z",
+  "agent": {
+    "name": "mf1",
+    "commit8": "00000000"
+  },
+  "repo": "predicted-predictions-week-01",
+  "bind_order": {
+    "market_id": "DRYRUN-MARKET",
+    "outcome": "YES",
+    "side": "buy",
+    "type": "limit",
+    "time_in_force": "gtc",
+    "post_only": true,
+    "price": 0.01,
+    "size": 1,
+    "client_order_id": "mf1:AO2JWTGOSG",
+    "far_below_touch": true,
+    "touch_bid_at_placement": null
+  },
+  "receipt": {
+    "status": "dry-run",
+    "signed": false,
+    "note": "computed offline via --dry-run; run without --dry-run to place the real bind order and store its signed receipt"
+  }
+}

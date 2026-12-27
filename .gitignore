@@ -1,0 +1,8 @@
+.env
+*.log
+node_modules/
+/output/
+
+# avatar sumber lokal (di-upload manual ke predicted.gg/me, tidak untuk repo)
+avatar-parity-edge.webp
+avatar-parity-edge.jpg
