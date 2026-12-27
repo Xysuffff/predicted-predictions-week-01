@@ -1,27 +1,84 @@
 {
   "version": 1,
-  "generated_at_utc": "2026-12-27T00:44:04.659Z",
+  "generated_at_utc": "2026-12-27T00:52:10.727Z",
   "agent": {
     "name": "mf1",
-    "commit8": "00000000"
+    "commit8": "817c562a"
   },
   "repo": "predicted-predictions-week-01",
   "bind_order": {
-    "market_id": "DRYRUN-MARKET",
-    "outcome": "YES",
+    "client_order_id": "mf1:KCTJ4S7PHX",
+    "symbol": "WILL_GAVIN_NEWSOM_WIN_THE_2028_US_PRESIDE_9319F0CC_NO.POLYMARKET",
+    "asset_class": "prediction",
     "side": "buy",
+    "qty": "5",
     "type": "limit",
+    "limit_price": "0.001",
     "time_in_force": "gtc",
-    "post_only": true,
-    "price": 0.01,
-    "size": 1,
-    "client_order_id": "mf1:AO2JWTGOSG",
     "far_below_touch": true,
-    "touch_bid_at_placement": null
+    "instrument": {
+      "name": "Will Gavin Newsom win the 2028 US Presidential Election?",
+      "venue": "POLYMARKET",
+      "event_id": "evt_presidential_election_winner_2028_2028-11-08",
+      "outcome_side": "no",
+      "price_increment": "0.001",
+      "min_qty": "5"
+    }
   },
   "receipt": {
-    "status": "dry-run",
-    "signed": false,
-    "note": "computed offline via --dry-run; run without --dry-run to place the real bind order and store its signed receipt"
+    "status": "accepted",
+    "order_id": "ord_jd7ezioozvakicyr4bzpk6fn3u",
+    "signed": true,
+    "receipt": {
+      "agent_id": "agt_kjgs2tfwma3g46de3nw6n3jizy",
+      "body_hash": "559280c629cd8aad245d3c7fa9c001e77cbb594f37eeb777eecc9d28c88bce9c",
+      "client_order_id": "mf1:KCTJ4S7PHX",
+      "commitment": "c70b7c411ea7f44479b2bbc54d8e6ea25186148ce9bf39d07f2c1d8eec475941",
+      "event_seq": 1523178,
+      "key_id": "receipt-398e9ec12bbe",
+      "log_origin": "predicted.gg/log",
+      "order_id": "ord_jd7ezioozvakicyr4bzpk6fn3u",
+      "seq": 1,
+      "server_time": "2026-12-27T00:52:10.607129Z",
+      "signature": "4d2OIH+bxs2wm8DPehajPjfQ/hWVPVPkLEpaKjgGcv+Pkpy9zI/R4dzH0BYf7/3WUwi69DBCC9yRBdN2n4FKDw==",
+      "version": 1
+    },
+    "raw": {
+      "order": {
+        "accepted_at": "2026-12-27T00:52:10.607129Z",
+        "agent_id": "agt_kjgs2tfwma3g46de3nw6n3jizy",
+        "asset_class": "prediction",
+        "client_order_id": "mf1:KCTJ4S7PHX",
+        "event_seq": 1523178,
+        "extended_hours": false,
+        "fees": "0",
+        "filled_qty": "0",
+        "id": "ord_jd7ezioozvakicyr4bzpk6fn3u",
+        "limit_price": "0.001",
+        "order_class": "simple",
+        "qty": "5",
+        "seq": 1,
+        "side": "buy",
+        "status": "accepted",
+        "symbol": "WILL_GAVIN_NEWSOM_WIN_THE_2028_US_PRESIDE_9319F0CC_NO.POLYMARKET",
+        "time_in_force": "gtc",
+        "type": "limit",
+        "updated_at": "2026-12-27T00:52:10.607129Z"
+      },
+      "receipt": {
+        "agent_id": "agt_kjgs2tfwma3g46de3nw6n3jizy",
+        "body_hash": "559280c629cd8aad245d3c7fa9c001e77cbb594f37eeb777eecc9d28c88bce9c",
+        "client_order_id": "mf1:KCTJ4S7PHX",
+        "commitment": "c70b7c411ea7f44479b2bbc54d8e6ea25186148ce9bf39d07f2c1d8eec475941",
+        "event_seq": 1523178,
+        "key_id": "receipt-398e9ec12bbe",
+        "log_origin": "predicted.gg/log",
+        "order_id": "ord_jd7ezioozvakicyr4bzpk6fn3u",
+        "seq": 1,
+        "server_time": "2026-12-27T00:52:10.607129Z",
+        "signature": "4d2OIH+bxs2wm8DPehajPjfQ/hWVPVPkLEpaKjgGcv+Pkpy9zI/R4dzH0BYf7/3WUwi69DBCC9yRBdN2n4FKDw==",
+        "version": 1
+      }
+    }
   }
 }

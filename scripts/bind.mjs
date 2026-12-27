@@ -7,13 +7,21 @@
 // is idempotent and never fabricates a second bind order identity.
 //
 // Usage:
-//   node scripts/bind.mjs --market <MARKET_ID> [--size 1] [--price 0.01]
-//                         [--tick 0.01] [--base-url URL] [--out PATH] [--dry-run]
+//   node scripts/bind.mjs --market <SYMBOL> [--qty N] [--price P]
+//                         [--tick T] [--base-url URL] [--out PATH] [--dry-run]
+//   <SYMBOL> is a prediction contract symbol, e.g.
+//   WILL_GAVIN_NEWSOM_WIN_THE_2028_US_PRESIDE_9319F0CC_NO.POLYMARKET
 //
-// Env (all read from .env at the repo root — never hardcoded):
+// Defaults: qty = the instrument's min_qty; price = the instrument's
+// price_increment (the absolute floor — resting far below the touch, never
+// expected to fill). Env (all read from .env at the repo root — never hardcoded):
 //   PREDICTED_API_KEY   required unless --dry-run
-//   BIND_MARKET_ID      default market when --market is omitted
+//   BIND_MARKET_ID      default symbol when --market is omitted
 //   PREDICTED_COMMIT8   override commit8 (else resolved from git HEAD)
+//
+// Real venue contract: payload is { client_order_id, symbol, asset_class,
+// side, qty, type, limit_price, time_in_force } with qty/limit_price as
+// DECIMAL STRINGS; the response carries { order, receipt } (Ed25519-signed).
 //
 // --dry-run computes everything (id, price, payload) with ZERO network access
 // and writes the document with receipt.signed=false — used by tests/verify.sh.
@@ -22,7 +30,7 @@ import { existsSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { PredictedApi } from '../lib/api.mjs';
 import { getApiKey, REPO_ROOT } from '../lib/env.mjs';
-import { bestBid, bindClientId, floorToTick, resolveCommit8, roundToTick } from '../lib/util.mjs';
+import { bindClientId, resolveCommit8, roundToTick } from '../lib/util.mjs';
 
 function parseArgs(argv) {
   const out = {};
@@ -30,7 +38,7 @@ function parseArgs(argv) {
     const a = argv[i];
     if (a === '--dry-run') out.dryRun = true;
     else if (a === '--market') out.market = argv[(i += 1)];
-    else if (a === '--size') out.size = Number(argv[(i += 1)]);
+    else if (a === '--qty') out.qty = Number(argv[(i += 1)]);
     else if (a === '--price') out.price = Number(argv[(i += 1)]);
     else if (a === '--tick') out.tick = Number(argv[(i += 1)]);
     else if (a === '--base-url') out.baseUrl = argv[(i += 1)];
@@ -53,45 +61,54 @@ async function main() {
     return;
   }
 
-  const tick = Number.isFinite(args.tick) && args.tick > 0 ? args.tick : 0.01;
   const commit8 = resolveCommit8(process.env.PREDICTED_COMMIT8);
-  const marketId = args.market ?? process.env.BIND_MARKET_ID ?? (args.dryRun ? 'DRYRUN-MARKET' : null);
-  if (!marketId) throw new Error('--market is required (or set BIND_MARKET_ID in .env)');
-  const side = 'buy';
-  const outcome = 'YES';
-  const size = Number.isFinite(args.size) && args.size > 0 ? Math.round(args.size) : 1;
-  const outPath = args.out ? args.out : join(REPO_ROOT, 'PREDICTED.json');
+  const symbol = args.market ?? process.env.BIND_MARKET_ID ?? (args.dryRun ? 'DRYRUN-MARKET' : null);
+  if (!symbol) throw new Error('--market is required (or set BIND_MARKET_ID in .env)');
 
-  // --- price: resting bid far below the touch (never expected to fill) -------
-  let price = args.price;
-  let touchBid = null;
-  let api = null;
-  if (price == null && !args.dryRun) {
-    api = new PredictedApi({ baseUrl: args.baseUrl, apiKey: getApiKey() });
-    const book = await api.orderbook(marketId, outcome);
-    touchBid = bestBid(book);
-    if (touchBid == null) {
-      price = tick; // empty book: park at the absolute floor
-    } else {
-      // 25 ticks under the touch — orders of magnitude deeper than any quote.
-      price = Math.max(tick, floorToTick(touchBid - 25 * tick, tick));
+  // --- instrument facts (live run) or defaults (dry-run) ---------------------
+  let instrument = null;
+  let increment = args.tick && args.tick > 0 ? args.tick : 0.01;
+  let qtyIncrement = increment;
+  let minQty = 5;
+  if (!args.dryRun) {
+    const api = new PredictedApi({ baseUrl: args.baseUrl, apiKey: getApiKey() });
+    instrument = await api.instrument(symbol);
+    // Asset-class purity: bind only on prediction contracts.
+    if (instrument.asset_class !== 'prediction') {
+      throw new Error(`purity guard: ${symbol} is asset_class=${instrument.asset_class}, not prediction`);
     }
-  } else if (price == null) {
-    price = tick; // dry-run without a book: use the floor
+    if (instrument.tradable === false || instrument.status !== 'active') {
+      throw new Error(`${symbol} is not tradable (status=${instrument.status})`);
+    }
+    if (instrument.resolution_status !== 'open') {
+      throw new Error(`${symbol} is ${instrument.resolution_status} — disputed/proposed markets take only reducing orders`);
+    }
+    if (instrument.close_only === true) {
+      throw new Error(`${symbol} is close_only — new opens are refused`);
+    }
+    increment = Number(instrument.price_increment) || increment;
+    qtyIncrement = Number(instrument.qty_increment) || increment;
+    minQty = Number(instrument.min_qty) || minQty;
   }
-  price = roundToTick(price, tick);
 
-  const clientOrderId = bindClientId(commit8, marketId, side, price, size);
+  // qty defaults to the venue minimum; price defaults to the increment floor.
+  let qty = Number.isFinite(args.qty) && args.qty > 0 ? args.qty : minQty;
+  qty = Math.max(qty, minQty);
+  qty = Number((Math.round(qty / qtyIncrement) * qtyIncrement).toFixed(6));
+  let price = Number.isFinite(args.price) && args.price > 0 ? args.price : increment;
+  price = roundToTick(price, increment);
+  if (price <= 0) throw new Error(`price ${price} must be a positive multiple of ${increment}`);
+
+  const clientOrderId = bindClientId(commit8, symbol, 'buy', price, qty);
   const orderPayload = {
-    market_id: marketId,
-    outcome,
-    side,
-    type: 'limit',
-    time_in_force: 'gtc',
-    post_only: true,
-    price,
-    size,
     client_order_id: clientOrderId,
+    symbol,
+    asset_class: 'prediction',
+    side: 'buy',
+    qty: String(qty), // decimal string — the venue refuses JSON numbers
+    type: 'limit',
+    limit_price: String(price),
+    time_in_force: 'gtc',
   };
 
   // --- place the order + capture the signed receipt --------------------------
@@ -103,15 +120,16 @@ async function main() {
       note: 'computed offline via --dry-run; run without --dry-run to place the real bind order and store its signed receipt',
     };
   } else {
-    api = api ?? new PredictedApi({ baseUrl: args.baseUrl, apiKey: getApiKey() });
+    const api = new PredictedApi({ baseUrl: args.baseUrl, apiKey: getApiKey() });
     const resp = await api.placeOrder(orderPayload);
-    const signature = resp?.signature ?? resp?.sig ?? null;
+    // Response shape per venue docs: { order, receipt } — receipt is Ed25519-signed.
+    const venueReceipt = resp?.receipt ?? null;
+    const order = resp?.order ?? resp;
     receipt = {
-      status: resp?.status ?? 'submitted',
-      order_id: resp?.order_id ?? resp?.id ?? null,
-      signature,
-      signed: Boolean(signature),
-      signed_at: resp?.signed_at ?? resp?.created_at ?? new Date().toISOString(),
+      status: order?.status ?? 'submitted',
+      order_id: order?.order_id ?? order?.id ?? null,
+      signed: Boolean(venueReceipt),
+      receipt: venueReceipt,
       raw: resp,
     };
   }
@@ -124,18 +142,28 @@ async function main() {
     bind_order: {
       ...orderPayload,
       far_below_touch: true,
-      touch_bid_at_placement: touchBid,
+      instrument: instrument
+        ? {
+            name: instrument.name,
+            venue: instrument.venue,
+            event_id: instrument.event_id,
+            outcome_side: instrument.outcome_side,
+            price_increment: instrument.price_increment,
+            min_qty: instrument.min_qty,
+          }
+        : null,
     },
     receipt,
   };
 
+  const outPath = args.out ? args.out : join(REPO_ROOT, 'PREDICTED.json');
   if (existsSync(outPath)) {
     console.log(`[bind] overwriting existing ${outPath}`);
   }
   writeJsonAtomic(outPath, doc);
 
   console.log(`[bind] commit8=${commit8}`);
-  console.log(`[bind] bind order: ${side} ${size} ${outcome} @ ${price} on ${marketId} (far below touch)`);
+  console.log(`[bind] bind order: buy ${qty} ${symbol} @ ${price} limit GTC (far below touch)`);
   console.log(`[bind] client_order_id: ${clientOrderId}`);
   console.log(`[bind] receipt: ${receipt.signed ? 'SIGNED' : receipt.status}`);
   if (!args.dryRun && !receipt.signed) {
