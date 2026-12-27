@@ -25,6 +25,9 @@
 //     the universe AND again inside the order path (purity guard).
 //   * Every live order is tagged client_order_id = mf1.<commit8>.<n>.
 //   * PREDICTED_API_KEY is read from .env — never hardcoded, never logged.
+//   * Venue caps 60 orders/min per key: per-cycle order budget, price-threshold
+//     re-quotes (no cancel/replace churn at unchanged prices) and a cooldown
+//     pause on any 429/503 (honouring Retry-After).
 //
 // Node >= 22, ESM, zero external dependencies.
 
@@ -57,10 +60,17 @@ const envNum = (k, d) => {
 };
 
 const CFG = {
-  intervalMs: envNum('BOT_INTERVAL_MS', 5000),
+  // Venue allows 60 orders/min per key — keep the loop slow enough that a full
+  // re-quote cycle cannot approach that. INTERVAL_MS wins over BOT_INTERVAL_MS.
+  intervalMs: envNum('INTERVAL_MS', envNum('BOT_INTERVAL_MS', 20_000)),
   maxInstruments: envNum('MAX_INSTRUMENTS', 20),
   tick: envNum('TICK', 0.01),
   quotesUrl: envStr('QUOTES_URL', ''), // bring-your-own quote feed (venue sends none)
+  // Rate-limit hygiene
+  maxOrdersPerCycle: envNum('MAX_ORDERS_PER_CYCLE', 10), // hard cap per loop tick
+  cooldownMs: envNum('RATE_LIMIT_COOLDOWN_MS', 20_000), // pause after any 429/503
+  mmRequoteTicks: envNum('MM_REQUOTE_THRESHOLD_TICKS', 1), // re-quote only when price moves >= N ticks
+  arbRequoteTicks: envNum('ARB_REQUOTE_THRESHOLD_TICKS', 1), // re-fire arb only when cost moves >= N ticks
   // Engine 1
   arbThreshold: envNum('ARB_THRESHOLD', 0.99),
   minArbEdge: envNum('MIN_ARB_EDGE', 0.002),
@@ -94,6 +104,13 @@ const state = {
   haltedLogOnce: false,
   quotesIdleLogOnce: false,
   lastSizeFactor: 1,
+  // Rate-limit hygiene
+  cooldownUntil: 0, // skip whole ticks until this timestamp (armed on 429/503)
+  cooldownLogged: false,
+  ordersThisCycle: 0,
+  lastPlaced: new Map(), // symbol -> {bid, ask, inventory, ts} of the resting quotes
+  lastArb: new Map(), // eventId -> {cost, ts} of the last fired arb signal
+  stats: { ordersPlaced: 0, mmSkippedDup: 0, arbSkippedDup: 0, rateLimited: 0 },
 };
 
 function nextClientId() {
@@ -114,6 +131,22 @@ function invOf(symbol) {
 function applyToInventory(symbol, side, qty) {
   const sign = String(side).toLowerCase() === 'buy' ? 1 : -1;
   state.inventory.set(symbol, invOf(symbol) + sign * (Number(qty) || 0));
+}
+
+/** Record a 429/503 and arm the cooldown (honouring Retry-After when present). */
+function noteRateLimit(err) {
+  if (err?.status !== 429 && err?.status !== 503) return false;
+  const extra = Number.isFinite(err?.retryAfterMs) ? err.retryAfterMs : 0;
+  const until = Date.now() + Math.max(CFG.cooldownMs, extra) + Math.floor(Math.random() * 3000);
+  if (until > state.cooldownUntil) state.cooldownUntil = until;
+  state.stats.rateLimited += 1;
+  log(`WARN ${err.status} rate-limited — pausing until ${new Date(state.cooldownUntil).toISOString()}`);
+  return true;
+}
+
+/** Remaining per-cycle order budget. */
+function budgetLeft() {
+  return Math.max(0, CFG.maxOrdersPerCycle - state.ordersThisCycle);
 }
 
 /**
@@ -166,6 +199,11 @@ async function placeLiveOrder(api, instrument, { side, price, size }) {
   if (instrument?.asset_class !== 'prediction') {
     throw new Error(`purity guard: refusing non-prediction instrument ${instrument?.symbol ?? '?'}`);
   }
+  if (state.ordersThisCycle >= CFG.maxOrdersPerCycle) {
+    throw new Error(`order budget exhausted this cycle (${state.ordersThisCycle}/${CFG.maxOrdersPerCycle})`);
+  }
+  state.ordersThisCycle += 1;
+  state.stats.ordersPlaced += 1;
   const increment = Number(instrument.price_increment) || CFG.tick;
   const qtyIncrement = Number(instrument.qty_increment) || increment;
   const minQty = Number(instrument.min_qty) || 1;
@@ -200,7 +238,10 @@ async function cancelQuotes(api, symbol) {
     try {
       await api.cancelOrder(q.orderId ?? q.clientOrderId);
     } catch (err) {
-      if (err?.status !== 404) log(`WARN cancel ${q.clientOrderId}: ${err.message}`);
+      if (err?.status !== 404) {
+        noteRateLimit(err);
+        log(`WARN cancel ${q.clientOrderId}: ${err.message}`);
+      }
     }
   }
   state.openQuotes.set(symbol, []);
@@ -219,6 +260,13 @@ async function runArbitrage(api, pair, cb, quotes) {
   });
   if (!signal.arb) return;
 
+  // Duplicate guard: re-fire only when the pair cost moved by >= arbRequoteTicks.
+  const lastArb = state.lastArb.get(pair.eventId);
+  if (lastArb && Math.abs(signal.cost - lastArb.cost) < CFG.arbRequoteTicks * CFG.tick) {
+    state.stats.arbSkippedDup += 1;
+    return;
+  }
+
   const budgetPairs = Math.floor(CFG.maxArbSpendPerMarket / Math.max(signal.cost, CFG.tick * 2));
   const room = CFG.maxInventory - Math.abs(invOf(pair.yes.symbol) - invOf(pair.no.symbol));
   let pairs = Math.min(Math.floor(signal.sizeYes ?? 0), Math.floor(signal.sizeNo ?? 0), budgetPairs, Math.floor(room));
@@ -228,8 +276,22 @@ async function runArbitrage(api, pair, cb, quotes) {
     return;
   }
   log(`ARB ${pair.eventId}: ask(YES)=${signal.askYes} ask(NO)=${signal.askNo} cost=${signal.cost} edge=${(signal.edge * 100).toFixed(2)}% -> buying ${pairs} pair(s)`);
-  await placeLiveOrder(api, pair.yes, { side: 'buy', price: signal.askYes, size: pairs });
-  await placeLiveOrder(api, pair.no, { side: 'buy', price: signal.askNo, size: pairs });
+  if (budgetLeft() < 2) return; // a half-filled pair = directional exposure; wait for next cycle
+  const first = await placeLiveOrder(api, pair.yes, { side: 'buy', price: signal.askYes, size: pairs });
+  try {
+    await placeLiveOrder(api, pair.no, { side: 'buy', price: signal.askNo, size: pairs });
+  } catch (err) {
+    // Never leave a half pair resting: unwind the first leg.
+    noteRateLimit(err);
+    log(`WARN arb ${pair.eventId}: second leg failed (${err.message}) — cancelling first leg`);
+    try {
+      await api.cancelOrder(first.orderId ?? first.clientOrderId);
+    } catch (cerr) {
+      if (cerr?.status !== 404) log(`WARN arb ${pair.eventId}: cancel first leg: ${cerr.message}`);
+    }
+    return;
+  }
+  state.lastArb.set(pair.eventId, { cost: signal.cost, ts: Date.now() });
 }
 
 // --- Engine 2: micro market making with inventory skew ----------------------
@@ -265,7 +327,20 @@ async function runMarketMaking(api, instrument, cb, quotes) {
   });
   if (!q2) return;
 
-  // Replace stale quotes every cycle (cancel-then-place).
+  // Duplicate guard: keep resting quotes when neither price (beyond the
+  // threshold) nor inventory moved — cancel/replace churn was causing 429s.
+  const last = state.lastPlaced.get(symbol);
+  const resting = state.openQuotes.get(symbol);
+  const priceMoved =
+    !last ||
+    Math.abs(q2.bid - last.bid) >= CFG.mmRequoteTicks * tick ||
+    Math.abs(q2.ask - last.ask) >= CFG.mmRequoteTicks * tick;
+  if (last && resting && resting.length > 0 && !priceMoved && directional === last.inventory) {
+    state.stats.mmSkippedDup += 1;
+    return; // nothing to do — existing orders remain resting
+  }
+
+  // Replace stale quotes (cancel-then-place).
   await cancelQuotes(api, symbol);
 
   const roomToBuy = Math.max(0, CFG.maxInventory - directional);
@@ -286,6 +361,7 @@ async function runMarketMaking(api, instrument, cb, quotes) {
   if (bidSize >= 1) orders.push({ side: 'buy', price: q2.bid, size: bidSize });
   if (askSize >= 1) orders.push({ side: 'sell', price: q2.ask, size: askSize });
   if (orders.length === 0) return;
+  if (orders.length > budgetLeft()) return; // not enough budget this cycle — retry next tick
 
   const placed = [];
   for (const o of orders) {
@@ -293,10 +369,12 @@ async function runMarketMaking(api, instrument, cb, quotes) {
       const { resp, clientOrderId, orderId } = await placeLiveOrder(api, instrument, o);
       placed.push({ clientOrderId: resp?.order?.client_order_id ?? clientOrderId, orderId });
     } catch (err) {
+      noteRateLimit(err);
       log(`WARN MM ${symbol}: ${err.message}`);
     }
   }
   state.openQuotes.set(symbol, placed);
+  state.lastPlaced.set(symbol, { bid: q2.bid, ask: q2.ask, inventory: directional, ts: Date.now() });
 }
 
 // --- Engine 3 support: fills -> realized PnL (best effort) -------------------
@@ -304,7 +382,8 @@ async function syncFills(api) {
   let res;
   try {
     res = await api.fills({ after: 0, limit: 100 });
-  } catch {
+  } catch (err) {
+    noteRateLimit(err);
     return; // fills are best-effort; breaker still works off equity
   }
   const rows = Array.isArray(res) ? res : (res?.items ?? res?.fills ?? res?.data ?? []);
@@ -337,6 +416,18 @@ function equityFromAccount(acct) {
 
 // --- one loop tick -----------------------------------------------------------
 async function tickOnce(api) {
+  // Rate-limit cooldown: skip whole cycles while it is armed.
+  const nowMs = Date.now();
+  if (nowMs < state.cooldownUntil) {
+    if (!state.cooldownLogged) {
+      log(`cooldown active — next cycle at ${new Date(state.cooldownUntil).toISOString()}`);
+      state.cooldownLogged = true;
+    }
+    return;
+  }
+  state.cooldownLogged = false;
+  state.ordersThisCycle = 0;
+
   // Engine 3: UTC day rollover -> reset daily PnL state.
   const today = utcDayKey();
   if (today !== state.utcDay) {
@@ -386,6 +477,7 @@ async function tickOnce(api) {
         it.close_only !== true,
     );
   } catch (err) {
+    noteRateLimit(err);
     log(`WARN instruments: ${err.message}`);
   }
 
@@ -410,6 +502,7 @@ async function tickOnce(api) {
     try {
       await runArbitrage(api, { eventId, yes: pair.yes, no: pair.no }, cb, quotes);
     } catch (err) {
+      noteRateLimit(err);
       log(`WARN arb ${eventId}: ${err.message}`);
     }
   }
@@ -418,9 +511,12 @@ async function tickOnce(api) {
     try {
       await runMarketMaking(api, it, cb, quotes);
     } catch (err) {
+      noteRateLimit(err);
       log(`WARN mm ${it.symbol}: ${err.message}`);
     }
   }
+
+  log(`tick: orders=${state.ordersThisCycle}/${CFG.maxOrdersPerCycle} skipped_dup(mm=${state.stats.mmSkippedDup}, arb=${state.stats.arbSkippedDup}) placed_total=${state.stats.ordersPlaced} rate_limited=${state.stats.rateLimited}`);
 }
 
 async function shutdownAll(api) {
@@ -439,6 +535,7 @@ async function main() {
   const api = new PredictedApi({ apiKey });
 
   log(`bot start: commit8=${state.commit8} base=${api.baseUrl} engines=arb+mm+breaker interval=${CFG.intervalMs}ms`);
+  log(`rate hygiene: max ${CFG.maxOrdersPerCycle} orders/cycle, cooldown ${CFG.cooldownMs}ms on 429/503, requote threshold mm=${CFG.mmRequoteTicks}t arb=${CFG.arbRequoteTicks}t`);
   log(`risk: daily stop ${CFG.dailyStopLoss}, profit cut ${CFG.dailyProfitCut}, maxInventory ${CFG.maxInventory}, notional cap ${CFG.maxNotionalPerOrder}`);
   log(`tagging: every live order = mf1.${state.commit8}.<n>; purity: prediction contracts only`);
 
