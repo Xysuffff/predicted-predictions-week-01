@@ -108,6 +108,7 @@ import { computeBindNonce } from '../scripts/bind.mjs';
 import {
   detectSumToOneArb, computeQuotes, circuitBreaker,
   isPredictionMarket, isMarketMakingCandidate,
+  isOneWayFlow, isTrendingMarket,
 } from '../lib/engines.mjs';
 
 let failures = 0;
@@ -143,13 +144,41 @@ const noArb = detectSumToOneArb(
 );
 ok(noArb.arb === false, 'Engine 1 silent when cost >= 0.99');
 
-// T4 — Engine 2: market making quotes + inventory skew
+// T4 — Engine 2: market making quotes + inventory skew (quadratic taper)
 const flat = computeQuotes({ bestBidPrice: 0.47, bestAskPrice: 0.53, tick: 0.01, inventory: 0, maxInventory: 50, baseSize: 10 });
 ok(flat && flat.bid < flat.ask && flat.bidSize === flat.askSize, 'Engine 2 flat: symmetric two-sided quotes');
 const long = computeQuotes({ bestBidPrice: 0.47, bestAskPrice: 0.53, tick: 0.01, inventory: 25, maxInventory: 50, baseSize: 10 });
 ok(long && long.bidSize < long.askSize && long.bid <= flat.bid && long.ask <= flat.ask, 'Engine 2 long inventory: quotes skew down to shed exposure');
+const capped = computeQuotes({ bestBidPrice: 0.47, bestAskPrice: 0.53, tick: 0.01, inventory: 60, maxInventory: 60, baseSize: 25 });
+ok(capped && capped.bidSize === 0 && capped.askSize > 0, 'Engine 2 at inventory cap: adding side taper to 0, shedding side grows (quadratic)');
 ok(isMarketMakingCandidate({ bestBidPrice: 0.48, bestAskPrice: 0.53, tick: 0.01, minSpreadTicks: 3 }), 'Engine 2 accepts 5-tick spread (>= 3 ticks)');
 ok(!isMarketMakingCandidate({ bestBidPrice: 0.48, bestAskPrice: 0.49, tick: 0.01, minSpreadTicks: 3 }), 'Engine 2 rejects 1-tick spread');
+ok(!isMarketMakingCandidate({ bestBidPrice: 0.48, bestAskPrice: 0.51 }), 'Engine 2 default gate rejects 3-tick spread (min is 4 ticks)');
+ok(isMarketMakingCandidate({ bestBidPrice: 0.48, bestAskPrice: 0.53 }), 'Engine 2 default gate accepts 5-tick spread');
+ok(!isMarketMakingCandidate({ bestBidPrice: 0.40, bestAskPrice: 0.68 }), 'Engine 2 default gate rejects 28-tick spread (max is 25)');
+
+// T4 — Engine 2 flow filter: one-way tape = adverse selection
+const oneWay = Array.from({ length: 24 }, (_, i) => ({ side: i < 23 ? 'buy' : 'sell' }));
+ok(isOneWayFlow({ events: oneWay, minFills: 6, maxMinorityRatio: 0.25 }), 'flow filter flags 23x buy + 1x sell as one-way');
+ok(!isOneWayFlow({ events: [{ side: 'buy' }, { side: 'sell' }, { side: 'buy' }], minFills: 6 }), 'flow filter needs >= minFills fills');
+ok(!isOneWayFlow({ events: Array.from({ length: 10 }, (_, i) => ({ side: i % 2 ? 'buy' : 'sell' })) }), 'flow filter passes balanced tape');
+ok(!isOneWayFlow({ events: Array.from({ length: 8 }, () => ({ side: 'sell' })), minFills: 6, maxMinorityRatio: 0 }), 'flow filter: ratio 0 disables the gate');
+
+// T4 — Engine 2 trend filter: don't quote into a moving market
+const NOW = Date.now();
+ok(
+  isTrendingMarket({ history: [{ ts: NOW - 300_000, mid: 0.7 }], mid: 0.64, windowMs: 600_000, maxMoveTicks: 5, tick: 0.01, now: NOW }),
+  'trend filter flags a 6-tick move in the window',
+);
+ok(
+  !isTrendingMarket({ history: [{ ts: NOW - 300_000, mid: 0.64 }], mid: 0.65, windowMs: 600_000, maxMoveTicks: 5, tick: 0.01, now: NOW }),
+  'trend filter passes a 1-tick move',
+);
+ok(
+  !isTrendingMarket({ history: [{ ts: NOW - 900_000, mid: 0.7 }], mid: 0.6, windowMs: 600_000, maxMoveTicks: 5, tick: 0.01, now: NOW }),
+  'trend filter ignores history older than the window',
+);
+ok(!isTrendingMarket({ history: [], mid: 0.7 }), 'trend filter: no history yet -> not trending');
 
 // T4 — Engine 3: daily UTC circuit breaker
 const cbDown = circuitBreaker({ dayStartEquity: 100, equity: 98.4 });

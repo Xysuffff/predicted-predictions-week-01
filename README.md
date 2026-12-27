@@ -11,14 +11,23 @@ predicted.gg paper markets under the handle **@parity-edge**.
 
 ## Strategy
 
-Three engines, one loop (`bot/bot.mjs`, pure logic in `lib/engines.mjs`):
+Three engines, one loop (`bot/bot.mjs`, pure logic in `lib/engines.mjs`), in
+priority order:
 
-1. **Sum-to-1 arbitrage** — buy one YES and one NO when `ask(YES) + ask(NO) < 0.99`;
-   the pair settles to exactly $1, so the edge locks in on fills.
-2. **Micro market making** — two-sided limit quotes around mid on medium-liquidity
-   books (spread >= 3–5 ticks) with linear inventory skew: long inventory shifts
-   both quotes down and shrinks bid size / grows ask size, so net exposure decays
-   toward zero instead of compounding.
+1. **Sum-to-1 arbitrage (priority engine)** — buy one YES and one NO when
+   `ask(YES) + ask(NO) < 0.99`; the pair settles to exactly $1, so the edge
+   locks in on fills. Runs first every cycle and owns the order budget; pairs
+   are self-hedging, capped by spend/pairs per market (not by directional
+   inventory). Unfilled GTC legs are cancelled after `ARB_ORDER_TTL_MS` (90 s)
+   and both quotes must be fresh (`ARB_MAX_QUOTE_AGE_MS`) — a stale edge is
+   adverse selection, not arbitrage.
+2. **Micro market making** — two-sided quotes only on healthy books (spread
+   4–25 ticks, quotes <= 8 s old), with hard anti-adverse-selection gates: a
+   per-symbol fill cooldown (`MM_FILL_COOLDOWN_MS`), an hourly per-symbol fill
+   cap, a one-way flow filter, and a trend filter. Any gate hit pulls all
+   resting quotes for that symbol. Inventory skew reads REAL net positions
+   (synced from `/v1/positions` every tick — placed orders are never counted)
+   with a quadratic size taper, so exposure mean-reverts instead of piling up.
 3. **Daily UTC circuit breaker** — PnL state resets at 00:00 UTC; no new positions
    once the day is <= -1.5%; sizing cut 50% at >= +4%.
 

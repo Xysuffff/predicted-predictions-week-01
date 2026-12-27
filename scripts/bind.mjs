@@ -98,7 +98,9 @@ async function main() {
 
   const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
   const baseUrl = process.env.PREDICTED_API_URL?.trim() || process.env.CT_API_URL?.trim() || 'https://predicted.gg';
-  const apiKey = requiredEnv(['CT_API_KEY', 'PREDICTED_API_KEY']);
+  // --dry-run is zero-network by contract: the key is only needed to place
+  // the real order, so an offline nonce computation must not demand one.
+  const apiKey = dryRun ? '' : requiredEnv(['CT_API_KEY', 'PREDICTED_API_KEY']);
   const accountId = requiredEnv(['MAKEFUN_ACCOUNT_ID']);
   const agentId = requiredEnv(['PREDICTED_AGENT_ID']);
   const handle = requiredEnv(['PREDICTED_AGENT_HANDLE']);
